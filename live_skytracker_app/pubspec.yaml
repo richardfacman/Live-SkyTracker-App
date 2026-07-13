@@ -1,0 +1,35 @@
+name: live_skytracker_app
+description: "A new Flutter project."
+publish_to: 'none'
+version: 1.0.0+1
+
+environment:
+  sdk: ^3.11.0
+
+dependencies:
+  flutter:
+    sdk: flutter
+  cupertino_icons: ^1.0.8
+  dio: ^5.7.0
+  dio_smart_retry: ^6.0.0
+  hive: ^2.2.3
+  hive_flutter: ^1.1.0
+  flutter_map: ^8.3.1
+  latlong2: ^0.10.1
+  provider: ^6.1.2
+  logger: ^2.4.0
+  just_audio: ^0.9.44
+
+dependency_overrides:
+  latlong2:
+    path: external/latlong2
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^3.0.0
+  hive_generator: ^2.0.1
+  build_runner: ^2.4.9
+
+flutter:
+  uses-material-design: true

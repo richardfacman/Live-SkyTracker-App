@@ -1,24 +1,48 @@
 import 'package:flutter/material.dart';
 import 'package:hive_flutter/hive_flutter.dart';
 import 'package:provider/provider.dart';
-import 'screens/map_screen.dart';
-import 'providers/flight_provider.dart';
+import 'package:flutter_dotenv/flutter_dotenv.dart';
+
+import 'core/theme/app_theme.dart';
+import 'core/di/dependency_injection.dart' as di;
+import 'presentation/providers/flight_provider.dart';
+import 'presentation/screens/map_screen.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
   
-  // Initialize Hive for offline caching
-  await Hive.initFlutter();
-  await Hive.openBox('flight_cache');
+  try {
+    debugPrint("Initializing DotEnv...");
+    await dotenv.load(fileName: ".env");
 
-  runApp(
-    MultiProvider(
-      providers: [
-        ChangeNotifierProvider(create: (_) => FlightProvider()),
-      ],
-      child: const LiveSkyTrackerApp(),
-    ),
-  );
+    debugPrint("Initializing Hive...");
+    await Hive.initFlutter();
+
+    debugPrint("Initializing DI...");
+    await di.init();
+
+    debugPrint("Starting App...");
+    runApp(
+      MultiProvider(
+        providers: [
+          ChangeNotifierProvider(
+            create: (_) => FlightProvider(di.sl(), di.sl(), di.sl()),
+          ),
+        ],
+        child: const LiveSkyTrackerApp(),
+      ),
+    );
+  } catch (e, stack) {
+    debugPrint("FATAL ERROR ON STARTUP: $e");
+    debugPrint(stack.toString());
+    runApp(MaterialApp(
+      home: Scaffold(
+        body: Center(
+          child: SelectableText("Critical Initialization Error: $e\n\n$stack"),
+        ),
+      ),
+    ));
+  }
 }
 
 class LiveSkyTrackerApp extends StatelessWidget {
@@ -28,7 +52,8 @@ class LiveSkyTrackerApp extends StatelessWidget {
   Widget build(BuildContext context) {
     return MaterialApp(
       title: 'Live Sky Tracker',
-      theme: ThemeData.dark(useMaterial3: true),
+      debugShowCheckedModeBanner: false,
+      theme: AppTheme.darkTheme,
       home: const MapScreen(),
     );
   }

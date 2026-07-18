@@ -1,12 +1,18 @@
 import 'dart:async';
 import 'package:flutter/foundation.dart';
-import 'package:hive/hive.dart';
 import 'package:latlong2/latlong.dart';
-import '../models/flight_model.dart';
-import '../services/api_service.dart';
+import '../../domain/entities/flight.dart';
+import '../../domain/usecases/get_flights_usecase.dart';
+import '../../data/datasources/flight_local_data_source.dart';
+
+import '../../ai/prediction_service.dart';
+import '../../core/utils/aviation_utils.dart';
 
 class FlightProvider extends ChangeNotifier {
-  final ApiService _apiService = ApiService();
+  final GetFlightsUseCase _getFlightsUseCase;
+  final FlightLocalDataSource _localDataSource;
+  final PredictionService _predictionService;
+
   List<Flight> _flights = [];
   bool _isLoading = false;
   Timer? _timer;
@@ -19,13 +25,20 @@ class FlightProvider extends ChangeNotifier {
   bool _isWeatherLayerVisible = false;
 
   List<Flight> get flights {
-    if (_searchQuery.isEmpty) return _flights;
-    return _flights.where((f) => 
-      f.callsign.toLowerCase().contains(_searchQuery.toLowerCase()) || 
-      f.icao24.toLowerCase().contains(_searchQuery.toLowerCase()) ||
-      f.originCountry.toLowerCase().contains(_searchQuery.toLowerCase())
-    ).toList();
+    List<Flight> baseFlights = _flights;
+    if (_searchQuery.isNotEmpty) {
+      baseFlights = _flights.where((f) => 
+        f.callsign.toLowerCase().contains(_searchQuery.toLowerCase()) || 
+        f.icao24.toLowerCase().contains(_searchQuery.toLowerCase()) ||
+        f.originCountry.toLowerCase().contains(_searchQuery.toLowerCase()) ||
+        (f.airline?.toLowerCase().contains(_searchQuery.toLowerCase()) ?? false)
+      ).toList();
+    }
+    return baseFlights;
   }
+  
+  // Getter for emergency flights specifically for dashboard/alerts
+  List<Flight> get emergencyFlights => _flights.where((f) => f.status == 'EMERGENCY').toList();
 
   bool get isLoading => _isLoading;
   String? get errorMessage => _errorMessage;
@@ -38,7 +51,11 @@ class FlightProvider extends ChangeNotifier {
     return _flightPaths[_selectedFlightIcao] ?? [];
   }
 
-  FlightProvider() {
+  FlightProvider(
+    this._getFlightsUseCase,
+    this._localDataSource,
+    this._predictionService,
+  ) {
     _loadInitialData();
     startTracking();
   }
@@ -58,16 +75,11 @@ class FlightProvider extends ChangeNotifier {
     notifyListeners();
   }
 
-  void _loadInitialData() {
-    final box = Hive.box('flight_cache');
-    final List<dynamic>? cachedStates = box.get('last_flights');
-    _lastUpdateTime = box.get('last_update');
-    
-    if (cachedStates != null) {
-      _flights = cachedStates
-          .where((f) => f[5] != null && f[6] != null)
-          .map((flightData) => Flight.fromRawList(flightData))
-          .toList();
+  void _loadInitialData() async {
+    final cached = _localDataSource.getCachedFlights();
+    _flights = await _enrichFlights(cached);
+    _lastUpdateTime = _localDataSource.getLastUpdateTime();
+    if (_flights.isNotEmpty) {
       notifyListeners();
     }
   }
@@ -80,6 +92,19 @@ class FlightProvider extends ChangeNotifier {
     });
   }
 
+  Future<List<Flight>> _enrichFlights(List<Flight> rawFlights) async {
+    final List<Flight> enriched = [];
+    for (var f in rawFlights) {
+      final analysis = await _predictionService.analyzeFlight(f);
+      enriched.add(f.copyWith(
+        status: analysis['status'],
+        riskScore: analysis['risk_score'],
+        airline: AviationUtils.getAirlineName(f.callsign),
+      ));
+    }
+    return enriched;
+  }
+
   Future<void> _fetchFlights() async {
     if (_flights.isEmpty) {
       _isLoading = true;
@@ -87,13 +112,12 @@ class FlightProvider extends ChangeNotifier {
     }
 
     try {
-      final flights = await _apiService.fetchLiveFlights();
+      final rawFlights = await _getFlightsUseCase.execute();
       
-      // Update data
-      _flights = flights;
+      // Enrich with AI analysis and metadata
+      _flights = await _enrichFlights(rawFlights);
 
-      // Update trajectory paths for visible flights
-      for (var flight in flights) {
+      for (var flight in _flights) {
         if (flight.latitude != null && flight.longitude != null) {
           final pos = LatLng(flight.latitude!, flight.longitude!);
           
@@ -101,17 +125,15 @@ class FlightProvider extends ChangeNotifier {
             _flightPaths[flight.icao24] = [];
           }
           
-          // Only add if location changed to save memory
           final path = _flightPaths[flight.icao24]!;
           if (path.isEmpty || path.last != pos) {
             path.add(pos);
-            if (path.length > 30) path.removeAt(0); // Store last 30 positions
+            if (path.length > 30) path.removeAt(0);
           }
         }
       }
 
-      final box = Hive.box('flight_cache');
-      _lastUpdateTime = box.get('last_update');
+      _lastUpdateTime = _localDataSource.getLastUpdateTime();
       _errorMessage = null;
     } catch (e) {
       _errorMessage = "Network issues. Rotating proxies...";
